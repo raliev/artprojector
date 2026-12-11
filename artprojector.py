@@ -90,6 +90,12 @@ CANVAS_W_IN = 12.0                 # canvas width, inches
 CANVAS_H_IN = 16.0                 # canvas height, inches
 CANVAS_W = CANVAS_W_IN * MM_PER_IN   # 304.8 mm
 CANVAS_H = CANVAS_H_IN * MM_PER_IN   # 406.4 mm
+# --canvas-w-in/-h-in was given, so a saved file must not quietly replace it.
+# The canvas is not measured by anything: a smaller board mounted flush in the
+# bottom-right corner looks identical on a 12x16 and a 16x20 canvas, and only
+# this flag distinguishes "the canvas the file was made with" from "the canvas
+# in front of me now" (see GRID_ANCHOR_X_MM for the same problem one level up).
+CANVAS_EXPLICIT = False
 
 COLS = 3                           # squares horizontally
 ROWS = 2                           # squares vertically
@@ -892,6 +898,45 @@ def print_scale_note():
             f"       Check those two against the wall with a ruler - they are "
             f"the measurement this cannot take for itself, and nothing in the "
             f"frame can catch them being wrong.")
+
+
+def board_coverage_note(extrap_mm=None):
+    """What part of the canvas the board does NOT reach, or '' when it covers it.
+
+    A 12x16 sheet mounted flush in the bottom-right corner of a 16x20 canvas is
+    a legitimate way to work - the ids are anchored to that shared corner, so
+    the smaller board is the bottom-right part of the bigger one (gridtarget) -
+    but it only MEASURES the rectangle it occupies. Everything the model says
+    about the bare strip along the left and the top is the fit continued out
+    there, and for the per-region field it is not even that: past `extrap_mm`
+    the correction is frozen and what is left is the plain homography.
+
+    Worth saying out loud because nothing downstream can notice it. Every
+    residual is computed on the markers, all of which are inside the measured
+    rectangle, so a field that is excellent where it was measured and merely
+    projective over a third of the canvas reports as excellent."""
+    if TARGET != "grid":
+        return ""
+    bw, bh = grid_board_mm()
+    gap_l = CANVAS_W - bw + GRID_ANCHOR_X_MM
+    gap_t = CANVAS_H - bh + GRID_ANCHOR_Y_MM
+    # a print scale alone leaves a centimetre or two; that is the ordinary case
+    # and print_scale_note() already says it. This is about a smaller board.
+    if gap_l < 30.0 and gap_t < 30.0:
+        return ""
+    frac = 1.0 - (bw * bh) / max(CANVAS_W * CANVAS_H, 1e-9)
+    s = (f"[grid] the {GRID_BOARD} board covers {bw:.0f}x{bh:.0f} mm of the "
+         f"{CANVAS_W:.0f}x{CANVAS_H:.0f} mm canvas - {frac * 100:.0f}% of the "
+         f"canvas has no markers on it\n"
+         f"       ({gap_l:.0f} mm down the LEFT edge, {gap_t:.0f} mm along the "
+         f"TOP). That part is not measured, it is extrapolated.")
+    if extrap_mm:
+        s += (f"\n       The correction reaches {extrap_mm:.0f} mm past the "
+              f"outermost marker and is frozen beyond that, so the far "
+              f"{max(gap_l, gap_t) - extrap_mm:.0f} mm\n"
+              f"       is the plain homography. Expect the overlay to drift "
+              f"there, and do not read the residuals as covering it.")
+    return s
 
 
 def grid_scaled():
@@ -4422,6 +4467,7 @@ def main():
     global GRID_PRINT_EXPLICIT
     global BOARD_REV_EXPLICIT
     global TARGET_THICKNESS_MM, THICKNESS_EXPLICIT
+    global CANVAS_EXPLICIT
     ap = argparse.ArgumentParser(description="Canvas perspective calibration/rectification")
     ap.add_argument("mode", choices=["calibrate", "run", "overlay", "gen-template",
                                      "grid-probe", "list"])
@@ -4437,7 +4483,12 @@ def main():
                          "them - then the first one (alphabetically) opens and "
                          "LEFT/RIGHT step through the rest")
     ap.add_argument("--canvas-w-in", type=float, default=None,
-                    help="canvas width in inches (the sheet is always bottom-right)")
+                    help="canvas width in inches (the sheet is always "
+                         "bottom-right-flush). Give this whenever the sheet is "
+                         "not the canvas: a 12x16 print on a 16x20 canvas is "
+                         "--board 12x16 --canvas-w-in 16 --canvas-h-in 20, and "
+                         "the ids still read because they are anchored to the "
+                         "shared bottom-right corner")
     ap.add_argument("--canvas-h-in", type=float, default=None,
                     help="canvas height in inches")
     ap.add_argument("--target", choices=["squares", "grid"], default=None,
@@ -4585,9 +4636,9 @@ def main():
     if TARGET == "grid" and not (args.canvas_w_in or args.canvas_h_in):
         CANVAS_W, CANVAS_H = gt.board_size_mm(GRID_BOARD)
     if args.canvas_w_in:
-        CANVAS_W = args.canvas_w_in * MM_PER_IN
+        CANVAS_W, CANVAS_EXPLICIT = args.canvas_w_in * MM_PER_IN, True
     if args.canvas_h_in:
-        CANVAS_H = args.canvas_h_in * MM_PER_IN
+        CANVAS_H, CANVAS_EXPLICIT = args.canvas_h_in * MM_PER_IN, True
     if args.k1 is not None:
         DIST_K1 = args.k1
     if args.k2 is not None:
@@ -4597,6 +4648,9 @@ def main():
     # source: it is the one number here that no residual can ever contradict.
     if TARGET == "grid" and grid_scaled():
         print(print_scale_note())
+    note = board_coverage_note()
+    if note:
+        print(note)
 
     if args.mode == "list":
         list_devices()

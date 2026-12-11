@@ -438,6 +438,14 @@ def load_projfield(path=PROJFIELD_FILE, lam=None):
         d = np.load(path, allow_pickle=False)
     except FileNotFoundError:
         return None, None
+    # the mirror of fieldcalib.load_field's check: a camera field loads here
+    # just as quietly, and spec_from_meta would then invent a projector
+    if "proj_w" not in d:
+        raise SystemExit(
+            f"[pfield] {path} is a CAMERA field (canvas mm -> camera px), not "
+            f"a projector field.\n"
+            f"         The projector one is written by `fieldproj.py "
+            f"calibrate` - projfield.npz, or whatever --out named.")
     if "board" in d:
         ap.use_grid_target(str(d["board"]))
         if "board_rev" in d:
@@ -760,6 +768,9 @@ def project(args):
           f"{spec['proj_w']}x{spec['proj_h']}")
     if ap.grid_scaled():
         print(ap.print_scale_note())
+    note = ap.board_coverage_note()
+    if note:
+        print(note)
 
     refs = ap.list_reference_images(args.ref)
     if not refs:
@@ -908,8 +919,11 @@ def main():
     p.add_argument("--print-size", default=None,
                    help="the printed board as measured; normally comes from "
                         "the camera field and does not need repeating here")
-    p.add_argument("--canvas-w-in", type=float, default=None)
-    p.add_argument("--canvas-h-in", type=float, default=None)
+    p.add_argument("--canvas-w-in", type=float, default=None,
+                   help="canvas width in inches; normally comes from the "
+                        "camera field and does not need repeating here")
+    p.add_argument("--canvas-h-in", type=float, default=None,
+                   help="canvas height in inches")
     p.add_argument("--field", default=fc.FIELD_FILE,
                    help="the CAMERA field to measure through "
                         "(fieldcalib.py calibrate writes it)")
@@ -973,6 +987,9 @@ def main():
           f"{ap.CANVAS_W:.0f}x{ap.CANVAS_H:.0f} mm")
     if ap.grid_scaled():
         print(ap.print_scale_note())
+    note = ap.board_coverage_note(camfield.extrap)
+    if note:
+        print(note)
 
     mons = ap.list_displays()
     if mons:

@@ -414,6 +414,19 @@ def load_field(path=FIELD_FILE, lam=None, extrap=None, thickness=None):
         d = np.load(path, allow_pickle=False)
     except FileNotFoundError:
         return None
+    # A projector field is written by the same Field.save and loads here
+    # without a murmur - same keys, same shapes, same board geometry. Only its
+    # pixels are the PROJECTOR's, so every overlay drawn through it lands
+    # somewhere arbitrary in the camera view and nothing says why. The one
+    # thing that distinguishes the two is what fieldproj adds beside them.
+    if "proj_w" in d:
+        raise SystemExit(
+            f"[field] {path} is a PROJECTOR field (canvas mm -> projector px), "
+            f"not a camera field.\n"
+            f"        fieldcalib wants the one `fieldcalib.py calibrate` wrote "
+            f"- field.npz, or whatever --out named.\n"
+            f"        To PROJECT through this file use `fieldproj.py project "
+            f"--field-proj {path}`.")
     if "board" in d:
         ap.use_grid_target(str(d["board"]))
         if "board_rev" in d:
@@ -426,7 +439,23 @@ def load_field(path=FIELD_FILE, lam=None, extrap=None, thickness=None):
         ap.GRID_PRINT_SX, ap.GRID_PRINT_SY = (float(v) for v in d["print_scale"])
         ap.GRID_PRINT_FROM_FILE = ap.grid_scaled()
     if "canvas_w" in d:
-        ap.CANVAS_W, ap.CANVAS_H = float(d["canvas_w"]), float(d["canvas_h"])
+        fw, fh = float(d["canvas_w"]), float(d["canvas_h"])
+        # The canvas is the one thing here that is never measured: the board is
+        # mounted flush in the bottom-right corner, so a 12x16 sheet looks
+        # exactly the same on a 12x16 canvas and on a 16x20 one. The file's
+        # figure is right by default; when the command line insists otherwise,
+        # it wins - but silently taking a 114 mm difference either way is how
+        # every drawing ends up off the canvas with every residual still green.
+        if ap.CANVAS_EXPLICIT and (abs(fw - ap.CANVAS_W) > 0.5
+                                   or abs(fh - ap.CANVAS_H) > 0.5):
+            print(f"[field] !! CANVAS CONFLICT: --canvas-w-in/-h-in says "
+                  f"{ap.CANVAS_W:.1f}x{ap.CANVAS_H:.1f} mm, {path} was "
+                  f"measured on {fw:.1f}x{fh:.1f} mm.\n"
+                  f"        Using the command line. If the field really was "
+                  f"made on the other canvas, everything drawn edge-to-edge "
+                  f"is stretched by the difference.")
+        else:
+            ap.CANVAS_W, ap.CANVAS_H = fw, fh
     f = Field(d["H"], d["pts_mm"], d["pts_px"],
               int(d["cam_w"]), int(d["cam_h"]),
               float(d["lam"]) if lam is None else lam,
@@ -715,6 +744,9 @@ def calibrate(cap, args):
     ap.make_window(win)
     if ap.grid_scaled():
         print(ap.print_scale_note())
+    note = ap.board_coverage_note(args.extrap)
+    if note:
+        print(note)
     print(f"[field] EXPERIMENTAL calibration: the grid is memorised, not "
           f"modelled.\n"
           f"        Point the camera at the board and leave it alone - every "
@@ -900,6 +932,9 @@ def overlay(cap, args):
         return
     if ap.grid_scaled():
         print(ap.print_scale_note())
+    note = ap.board_coverage_note(field.extrap)
+    if note:
+        print(note)
     refs = ap.list_reference_images(args.ref)
     if not refs:
         print(f"[overlay] no reference images in {args.ref}")
@@ -1278,8 +1313,15 @@ def main():
                         "scale is absorbed exactly by the homography, so no "
                         "residual anywhere can find it - including this one. "
                         "Saved with the field.")
-    p.add_argument("--canvas-w-in", type=float, default=None)
-    p.add_argument("--canvas-h-in", type=float, default=None)
+    p.add_argument("--canvas-w-in", type=float, default=None,
+                   help="canvas width in inches, when the canvas is not the "
+                        "same size as the printed board. The board is always "
+                        "bottom-right-flush, so a 12x16 sheet calibrates a "
+                        "16x20 canvas: --board 12x16 --canvas-w-in 16 "
+                        "--canvas-h-in 20. Only the rectangle the board "
+                        "occupies is measured - the rest is extrapolated")
+    p.add_argument("--canvas-h-in", type=float, default=None,
+                   help="canvas height in inches")
     p.add_argument("--thickness", type=float, default=0.0,
                    help="mm the printed target sits above the canvas")
     p.add_argument("--field", default=FIELD_FILE, help="the field file to read")
@@ -1339,9 +1381,9 @@ def main():
         ap.GRID_PRINT_EXPLICIT = True
     ap.CANVAS_W, ap.CANVAS_H = gt.board_size_mm(args.board)
     if args.canvas_w_in:
-        ap.CANVAS_W = args.canvas_w_in * ap.MM_PER_IN
+        ap.CANVAS_W, ap.CANVAS_EXPLICIT = args.canvas_w_in * ap.MM_PER_IN, True
     if args.canvas_h_in:
-        ap.CANVAS_H = args.canvas_h_in * ap.MM_PER_IN
+        ap.CANVAS_H, ap.CANVAS_EXPLICIT = args.canvas_h_in * ap.MM_PER_IN, True
 
     if args.mode == "report":
         f = load_field(args.field,
@@ -1356,6 +1398,9 @@ def main():
               f"canvas {ap.CANVAS_W:.1f}x{ap.CANVAS_H:.1f} mm")
         if ap.grid_scaled():
             print(ap.print_scale_note())
+        note = ap.board_coverage_note(f.extrap)
+        if note:
+            print(note)
         _report(f)
         return
 
