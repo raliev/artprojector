@@ -610,6 +610,41 @@ GRID_ANCHOR_Y_MM = 0.0
 GRID_ANCHOR_EXPLICIT = False       # --grid-anchor-* given; do not adopt the file's
 GRID_ANCHOR_FROM_FILE = False      # inherited from the last calibration
 
+# ==========================================================================
+#  WHAT THE PRINTER ACTUALLY PRINTED
+#
+#  The board is a 1-inch grid by design. It is a 1-inch grid on paper only if
+#  it was printed at 100%, and the commonest thing a print dialog does is
+#  "fit to page" / "shrink to printable area", which takes a few percent off
+#  silently and symmetrically. A 12x16 board that comes out 11.5 inches wide
+#  was scaled by 0.958, and its cells are 24.34 mm, not 25.40.
+#
+#  The vicious part is that NOTHING IN THE IMAGE CAN TELL. A uniform scale of
+#  the model is absorbed exactly by the homography - the fit rescales and the
+#  residuals do not move by a thousandth of a pixel - so every number in the
+#  calibrate window reads perfect while the model is 4% wrong. (Checked: fit a
+#  12x16 model and a 0.958x12x16 model to the same marker corners and both
+#  come back at 1e-5 px.)
+#
+#  What the scale DOES break is the one thing the markers cannot see: where
+#  the canvas is. The board is mounted flush with the bottom-right corner, so
+#  that corner stays right and the error grows away from it - with a 0.958
+#  scale on a 12x16 canvas the top-left corner of the board is 12.7 mm right
+#  of and 17.0 mm below the canvas corner, and a reference stretched over the
+#  canvas lands that far out at the top and the left while sitting perfectly
+#  at the bottom right.
+#
+#  So it has to be measured with a ruler, once, and told here: --print-size
+#  takes the printed board as it measures ON THE WALL, across the outer border
+#  lines. Everything else follows - the model, the template, the canvas
+#  outline - and the blank strip of canvas along the top and the left appears
+#  where it belongs instead of being papered over.
+# ==========================================================================
+GRID_PRINT_SX = 1.0                # printed size / nominal size, per axis
+GRID_PRINT_SY = 1.0
+GRID_PRINT_EXPLICIT = False        # --print-size given; do not adopt the file's
+GRID_PRINT_FROM_FILE = False       # inherited from the last calibration
+
 # The line snap's search ranges, for the grid. They are far wider than the
 # square sheet's because the grid is far emptier: the nearest ink to a grid
 # line is the marker, 4.7 mm away, against 1.355 mm between two squares' lines.
@@ -781,22 +816,116 @@ def grid_intro():
           "        of the board it is printed on, 'v' reports, 'c' saves.")
 
 
+def grid_print_scale():
+    """(sx, sy) - printed size over nominal size. (1, 1) when printed at 100%."""
+    return GRID_PRINT_SX, GRID_PRINT_SY
+
+
+def grid_cell_mm():
+    """(x, y) cell pitch as PRINTED, in mm. 25.4 each unless the print scaled."""
+    return gt.CELL_MM * GRID_PRINT_SX, gt.CELL_MM * GRID_PRINT_SY
+
+
+def grid_board_mm():
+    """(w, h) of the board as PRINTED, in mm, across the outer border lines."""
+    cols, rows = gt.board_spec(GRID_BOARD)
+    return cols * gt.CELL_MM * GRID_PRINT_SX, rows * gt.CELL_MM * GRID_PRINT_SY
+
+
+def set_print_size(spec):
+    """--print-size: the printed board as measured. Sets GRID_PRINT_SX/SY.
+
+    'WxH' in inches (11.5x15.33), or with a unit: '292x389mm', '11.5x15.33in'.
+    Inches by default because that is what the board is named in. A typo that
+    swaps the units lands far outside any plausible print scale, so it is
+    refused rather than quietly believed."""
+    global GRID_PRINT_SX, GRID_PRINT_SY
+    s = str(spec).strip().lower().replace('"', "in").replace("''", "in")
+    unit = MM_PER_IN
+    if s.endswith("mm"):
+        s, unit = s[:-2].strip(), 1.0
+    elif s.endswith("in"):
+        s = s[:-2].strip()
+    parts = re.split(r"[x,*]", s)
+    if len(parts) != 2:
+        raise SystemExit(f"[grid] --print-size {spec}: expected WxH, e.g. "
+                         f"11.5x15.33 (inches) or 292x389mm")
+    try:
+        w, h = (float(p) * unit for p in parts)
+    except ValueError:
+        raise SystemExit(f"[grid] --print-size {spec}: not two numbers")
+    cols, rows = gt.board_spec(GRID_BOARD)
+    sx, sy = w / (cols * gt.CELL_MM), h / (rows * gt.CELL_MM)
+    if not (0.5 <= sx <= 2.0 and 0.5 <= sy <= 2.0):
+        raise SystemExit(
+            f"[grid] --print-size {spec} makes the {GRID_BOARD} board "
+            f"{sx:.2f}x{sy:.2f} of its nominal size, which is not a print "
+            f"scale - it is a mistake.\n"
+            f"       The nominal board is {cols * gt.CELL_MM:.1f}x"
+            f"{rows * gt.CELL_MM:.1f} mm ({cols}x{rows} inches). Give the "
+            f"measurement in inches, or add 'mm'.")
+    GRID_PRINT_SX, GRID_PRINT_SY = sx, sy
+    return sx, sy
+
+
+def print_scale_note():
+    """What the print scale means for the canvas, or '' when there is none."""
+    if not grid_scaled():
+        return ""
+    cols, rows = gt.board_spec(GRID_BOARD)
+    bw, bh = grid_board_mm()
+    cx, cy = grid_cell_mm()
+    # the board hangs off the bottom-right corner, so the bare canvas is a
+    # strip along the top and the left - and that is what has to be believed
+    gap_l, gap_t = CANVAS_W - bw + GRID_ANCHOR_X_MM, CANVAS_H - bh + GRID_ANCHOR_Y_MM
+    return (f"[grid] the {GRID_BOARD} board measures {bw / MM_PER_IN:.3f}x"
+            f"{bh / MM_PER_IN:.3f} in ({bw:.1f}x{bh:.1f} mm) against "
+            f"{cols}x{rows} in nominal"
+            f"{' (from the calibration file)' if GRID_PRINT_FROM_FILE else ''}"
+            f": the print came out at "
+            f"{GRID_PRINT_SX:.4f}x{GRID_PRINT_SY:.4f} of full size, so a cell "
+            f"is {cx:.2f}x{cy:.2f} mm and not {gt.CELL_MM:.2f}.\n"
+            f"       Mounted flush at the bottom-right corner of a "
+            f"{CANVAS_W / MM_PER_IN:.2f}x{CANVAS_H / MM_PER_IN:.2f} in canvas "
+            f"that leaves {gap_l:.1f} mm of bare canvas down the LEFT edge and "
+            f"{gap_t:.1f} mm along the TOP.\n"
+            f"       Check those two against the wall with a ruler - they are "
+            f"the measurement this cannot take for itself, and nothing in the "
+            f"frame can catch them being wrong.")
+
+
+def grid_scaled():
+    return abs(GRID_PRINT_SX - 1.0) > 1e-9 or abs(GRID_PRINT_SY - 1.0) > 1e-9
+
+
 def grid_origin_mm():
     """World mm of the board's TOP-LEFT corner.
 
     Board-local coordinates run right and DOWN from that corner (gridtarget's
     frame); the world runs right and down from the canvas's top-left too, only
-    with its zero at the bottom-right corner. So the two differ by a shift."""
-    cols, rows = gt.board_spec(GRID_BOARD)
-    return (GRID_ANCHOR_X_MM - cols * gt.CELL_MM,
-            GRID_ANCHOR_Y_MM - rows * gt.CELL_MM)
+    with its zero at the bottom-right corner. So the two differ by a shift.
+
+    The shift is the board's PRINTED size, not its nominal one: the board is
+    mounted by its bottom-right corner, so that is the end that stays put and
+    a print that came out small pulls the top-left corner in (see
+    GRID_PRINT_SX)."""
+    bw, bh = grid_board_mm()
+    return (GRID_ANCHOR_X_MM - bw, GRID_ANCHOR_Y_MM - bh)
 
 
 def _rect_quad(rect, ox, oy):
-    """(bx0,by0,bx1,by1) board mm -> (4,2) world mm, ordered TL,TR,BR,BL."""
+    """(bx0,by0,bx1,by1) board mm -> (4,2) world mm, ordered TL,TR,BR,BL.
+
+    Board mm are NOMINAL millimetres - what gridtarget drew - and the print
+    scale turns them into the millimetres that ended up on the paper. Scaling
+    here, about the board's own top-left corner, together with an origin that
+    is already the printed size away from the anchor, is what puts the scale
+    about the BOTTOM-RIGHT corner where the board is actually fixed."""
     x0, y0, x1, y1 = rect
-    return np.array([[x0 + ox, y0 + oy], [x1 + ox, y0 + oy],
-                     [x1 + ox, y1 + oy], [x0 + ox, y1 + oy]], np.float32)
+    sx, sy = GRID_PRINT_SX, GRID_PRINT_SY
+    return np.array([[x0 * sx + ox, y0 * sy + oy], [x1 * sx + ox, y0 * sy + oy],
+                     [x1 * sx + ox, y1 * sy + oy], [x0 * sx + ox, y1 * sy + oy]],
+                    np.float32)
 
 
 def build_grid_cell_model():
@@ -989,8 +1118,9 @@ def grid_view_span(matches):
         return 0, 0, 0, 0.0
     cs = [c for (c, _, _) in matches]
     rs = [r for (_, r, _) in matches]
-    w = (max(cs) - min(cs) + 1) * gt.CELL_MM
-    h = (max(rs) - min(rs) + 1) * gt.CELL_MM
+    cx, cy = grid_cell_mm()
+    w = (max(cs) - min(cs) + 1) * cx
+    h = (max(rs) - min(rs) + 1) * cy
     return len(matches), max(cs) - min(cs) + 1, max(rs) - min(rs) + 1, float(np.hypot(w, h))
 
 
@@ -2816,6 +2946,7 @@ def calibrate_grid(cap):
                      cam_w=frame.shape[1], cam_h=frame.shape[0],
                      target="grid", board=GRID_BOARD, board_rev=gt.ID_REV,
                      grid_anchor=np.array([GRID_ANCHOR_X_MM, GRID_ANCHOR_Y_MM]),
+                     print_scale=np.array([GRID_PRINT_SX, GRID_PRINT_SY]),
                      thickness=TARGET_THICKNESS_MM)
             DIST_K1, DIST_K2 = k1, k2
             # the file keeps the fit as measured, on the ink; the caller gets
@@ -3261,6 +3392,7 @@ def load_calibration():
     except FileNotFoundError:
         return None
     global GRID_ANCHOR_X_MM, GRID_ANCHOR_Y_MM, GRID_ANCHOR_FROM_FILE
+    global GRID_PRINT_SX, GRID_PRINT_SY, GRID_PRINT_FROM_FILE
     if not TARGET_EXPLICIT and "target" in data and str(data["target"]) == "grid":
         if TARGET != "grid":
             use_grid_target(str(data["board"]) if "board" in data else None)
@@ -3302,6 +3434,23 @@ def load_calibration():
                   f"mm out. Drop the flags to use the calibration's own "
                   f"figure,\n"
                   f"        or recalibrate with the one you mean.")
+    # and so does the print scale, for exactly the same reason - more so, if
+    # anything, because no residual anywhere can notice it being wrong
+    if not GRID_PRINT_EXPLICIT and "print_scale" in data:
+        GRID_PRINT_SX, GRID_PRINT_SY = (float(v) for v in data["print_scale"])
+        GRID_PRINT_FROM_FILE = grid_scaled()
+    elif GRID_PRINT_EXPLICIT and "print_scale" in data:
+        fx, fy = (float(v) for v in data["print_scale"])
+        if abs(fx - GRID_PRINT_SX) > 1e-4 or abs(fy - GRID_PRINT_SY) > 1e-4:
+            bw, bh = grid_board_mm()
+            print(f"[calib] !! PRINT SCALE CONFLICT: --print-size says the "
+                  f"board is {GRID_PRINT_SX:.4f}x{GRID_PRINT_SY:.4f} of "
+                  f"nominal, {CALIB_FILE} was fitted at {fx:.4f}x{fy:.4f}.\n"
+                  f"        H was fitted in the old frame: the far corner of "
+                  f"the canvas moves by "
+                  f"{bw * (1 - fx / GRID_PRINT_SX):+.1f},"
+                  f"{bh * (1 - fy / GRID_PRINT_SY):+.1f} mm. Drop the flag to "
+                  f"use the calibration's own figure, or recalibrate.")
     # the thickness travels with the calibration too, for the same reason
     if not THICKNESS_EXPLICIT and "thickness" in data:
         TARGET_THICKNESS_MM = float(data["thickness"])
@@ -3624,6 +3773,26 @@ def ref_to_world(ref_w, ref_h, dx, dy, sx, sy, theta_deg):
     return T2 @ Rs @ T1 @ S0
 
 
+def npz_path(spec):
+    """A user-given .npz path, spelled the way np.savez is going to spell it.
+
+    np.savez appends '.npz' when the name does not already end in it; np.load
+    does not. So the two halves of "save my alignment and give it back next
+    time" disagree about the filename the moment the extension is left off:
+    `--adjust dev2-corr2` writes dev2-corr2.npz, and the next run asks for
+    dev2-corr2, gets a FileNotFoundError, catches it as "no file yet" and
+    starts from zero. The alignment was saved perfectly and silently never
+    comes back - the worst shape a bug can take, because the evidence of it
+    working is sitting right there on disk.
+
+    The rule is copied from numpy's own, exactly: str.endswith, case
+    sensitive ('.NPZ' is not '.npz' to np.savez either). Doing it here rather
+    than at each call site is the point - the save and the load then cannot
+    drift apart again."""
+    spec = str(spec).strip()
+    return spec if spec.endswith(".npz") else spec + ".npz"
+
+
 def adjust_file(spec):
     """--adjust as a path, or None for 'no manual adjustment at all'.
 
@@ -3634,7 +3803,7 @@ def adjust_file(spec):
     command that reproduced once."""
     if spec is None or str(spec).strip().lower() in ("none", "off", "no", ""):
         return None
-    return str(spec)
+    return npz_path(spec)
 
 
 def load_overlay_adjust(path):
@@ -3644,6 +3813,11 @@ def load_overlay_adjust(path):
     try:
         d = np.load(path)
     except FileNotFoundError:
+        # Said out loud, because the alternative is a mistyped filename that
+        # looks exactly like a correct one: the overlay opens, the alignment is
+        # gone, and the only clue is that nothing was printed.
+        print(f"[overlay] {path} does not exist yet - starting from no "
+              f"adjustment; 'p' will create it.")
         return 0.0, 0.0, 1.0, 1.0, 0.0, 0.5
     dx = float(d["dx"]) if "dx" in d else 0.0
     dy = float(d["dy"]) if "dy" in d else 0.0
@@ -4152,19 +4326,24 @@ def generate_template(out_path, ppm=4.0):
         # cell off is a great deal easier to see than a line that does
         cols, rows = gt.board_spec(GRID_BOARD)
         ox, oy = grid_origin_mm()
-        m = gt.MARKER_MM / gt.ARUCO_MODULES
+        # nominal module size, scaled the way the printer scaled it; the
+        # markers have to shrink with the cells or they stop being inside them
+        sx, sy = grid_print_scale()
+        mw = gt.MARKER_MM / gt.ARUCO_MODULES * sx
+        mh = gt.MARKER_MM / gt.ARUCO_MODULES * sy
         for row in range(rows):
             for col in range(cols):
                 bits = gt.marker_bits(gt.marker_id(col, row, cols, rows))
                 mx, my, _, _ = gt.marker_rect_mm(col, row)
+                mx, my = mx * sx, my * sy
                 for r in range(gt.ARUCO_MODULES):
                     for c in range(gt.ARUCO_MODULES):
                         if not bits[r, c]:
                             continue
-                        a = world_to_template_px((ox + mx + c * m,
-                                                  oy + my + r * m), ppm)
-                        b = world_to_template_px((ox + mx + (c + 1) * m,
-                                                  oy + my + (r + 1) * m), ppm)
+                        a = world_to_template_px((ox + mx + c * mw,
+                                                  oy + my + r * mh), ppm)
+                        b = world_to_template_px((ox + mx + (c + 1) * mw,
+                                                  oy + my + (r + 1) * mh), ppm)
                         cv2.rectangle(img, a, b, (0, 0, 0), -1)
     # canvas border to make the proportions clear
     cv2.rectangle(img, (0, 0), (W - 1, H - 1), (0, 0, 0), th)
@@ -4179,7 +4358,18 @@ def generate_template(out_path, ppm=4.0):
               + (" (from the calibration file)" if GRID_ANCHOR_FROM_FILE else "")
               + ".\n               This must be the offset the calibration was "
                 "fitted with, or the check is off by the difference.")
-        if cols * gt.CELL_MM > CANVAS_W + 0.5 or rows * gt.CELL_MM > CANVAS_H + 0.5:
+        bw, bh = grid_board_mm()
+        if grid_scaled():
+            print(f"[gen-template] the board is drawn at its PRINTED size, "
+                  f"{bw:.1f}x{bh:.1f} mm, not its nominal "
+                  f"{cols * gt.CELL_MM:.1f}x{rows * gt.CELL_MM:.1f} mm - hence "
+                  f"the blank strip\n"
+                  f"               of canvas down the left and along the top. "
+                  f"That strip IS the check: if it is not the width of the bare "
+                  f"canvas on the wall,\n"
+                  f"               --print-size is wrong and everything drawn "
+                  f"on the canvas is out by the difference.")
+        if bw > CANVAS_W + 0.5 or bh > CANVAS_H + 0.5:
             print(f"[gen-template] NOTE: the board is bigger than the canvas, so "
                   f"the template is cropped to the canvas. Only the part of the "
                   f"printed sheet\n"
@@ -4229,6 +4419,7 @@ def main():
     global PX_PER_MM, CANVAS_W, CANVAS_H, REQ_WIDTH, REQ_HEIGHT, DISPLAY_MAX
     global FIT_MODE, DIST_K1, DIST_K2, FULLSCREEN, DISPLAY_TARGET, KEEP_AWAKE
     global TARGET_EXPLICIT, GRID_ANCHOR_X_MM, GRID_ANCHOR_Y_MM, GRID_ANCHOR_EXPLICIT
+    global GRID_PRINT_EXPLICIT
     global BOARD_REV_EXPLICIT
     global TARGET_THICKNESS_MM, THICKNESS_EXPLICIT
     ap = argparse.ArgumentParser(description="Canvas perspective calibration/rectification")
@@ -4263,6 +4454,17 @@ def main():
                     help="the same for the canvas BOTTOM edge and the board's "
                          "bottom border. Both change the model, so recalibrate "
                          "after setting them.")
+    ap.add_argument("--print-size", default=None,
+                    help="the printed board AS MEASURED on the wall, across "
+                         "its outer border lines: 'WxH' in inches "
+                         "(e.g. 11.5x15.33), or '292x389mm'. Default: the "
+                         "nominal size, i.e. the print came out at 100%%. A "
+                         "print dialog set to 'fit to page' takes a few "
+                         "percent off, and NOTHING in the image can detect it "
+                         "- a uniform scale is absorbed exactly by the "
+                         "homography - so this is a ruler measurement or it is "
+                         "nothing. Changes the model: recalibrate after "
+                         "setting it.")
     ap.add_argument("--thickness", type=float, default=None,
                     help="thickness in mm of what the target is printed on "
                          "(card, board): the ink sits that far above the "
@@ -4352,6 +4554,14 @@ def main():
         GRID_ANCHOR_X_MM, GRID_ANCHOR_EXPLICIT = args.grid_anchor_x, True
     if args.grid_anchor_y is not None:
         GRID_ANCHOR_Y_MM, GRID_ANCHOR_EXPLICIT = args.grid_anchor_y, True
+    if args.print_size is not None:
+        # after use_grid_target, because the scale is derived from how many
+        # cells the named board has
+        if TARGET != "grid":
+            raise SystemExit("[grid] --print-size describes the ArUco grid; "
+                             "pass --target grid or --board too.")
+        set_print_size(args.print_size)
+        GRID_PRINT_EXPLICIT = True
     if args.thickness is not None:
         TARGET_THICKNESS_MM = max(0.0, args.thickness)
         THICKNESS_EXPLICIT = True
@@ -4382,6 +4592,11 @@ def main():
         DIST_K1 = args.k1
     if args.k2 is not None:
         DIST_K2 = args.k2
+    # Last, because it quotes the canvas as well as the board, and the canvas
+    # is only settled above. Said on every run that has a scale, from whichever
+    # source: it is the one number here that no residual can ever contradict.
+    if TARGET == "grid" and grid_scaled():
+        print(print_scale_note())
 
     if args.mode == "list":
         list_devices()

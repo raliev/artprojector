@@ -245,7 +245,17 @@ def pattern_image(spec):
 #  MEASURING
 # ==========================================================================
 def xform(H, pts):
-    """Apply a homography to (N,2) points."""
+    """Apply a homography to (N,2) points.
+
+    `H` may also be any CALLABLE that takes (N,2) points and returns (N,2).
+    That one line is what lets fieldproj.py hand a measured, non-parametric
+    mm <-> projector-px mapping to every drawing and reporting routine in this
+    file - the test grid, the canvas rectangle, the corner arrows, the whole
+    geometry report - without any of them knowing that the mapping is no
+    longer a matrix. A numpy array is not callable, so nothing that passes a
+    homography today changes behaviour."""
+    if callable(H):
+        return np.asarray(H(pts), np.float64).reshape(-1, 2)
     p = np.asarray(pts, np.float64).reshape(-1, 1, 2)
     return cv2.perspectiveTransform(p, np.asarray(H, np.float64)).reshape(-1, 2)
 
@@ -842,6 +852,9 @@ def main():
     p.add_argument("--canvas-h-in", type=float, default=None)
     p.add_argument("--no-keep-awake", action="store_true")
     args = p.parse_args()
+    # written with np.savez and read with np.load, so it has to carry the
+    # extension np.savez would add anyway (see artprojector.npz_path)
+    args.out = ap.npz_path(args.out)
 
     if args.width:
         ap.REQ_WIDTH = args.width

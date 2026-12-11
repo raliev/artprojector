@@ -153,6 +153,11 @@ def main():
     p.add_argument("--canvas-h-in", type=float, default=None)
     p.add_argument("--no-keep-awake", action="store_true")
     args = p.parse_args()
+    # both of these are np.savez/np.load pairs, so they have to be spelled the
+    # way np.savez spells them or a name without the extension saves to one
+    # file and loads from another (see artprojector.npz_path)
+    args.calib = ap.npz_path(args.calib)
+    args.adjust = ap.npz_path(args.adjust)
 
     fit = pc.load_projector(args.calib)
     if fit is None:
