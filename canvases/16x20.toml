@@ -1,0 +1,57 @@
+# artprojector canvas: 16x20
+#
+# This file is a witness statement, not a settings bag. Values
+# tagged 'assumed' below have never been checked by anyone and
+# cannot be checked by the software - see [provenance].
+
+name = "16x20"
+title = "16x20"
+
+# The canvas you paint on.
+canvas_w_in = 16.0
+canvas_h_in = 20.0
+
+# The printed sheet taped flush to its BOTTOM-RIGHT corner.
+# print_size is that sheet AS MEASURED across its outer border
+# lines. There is no sane default for it.
+board = "12x16"
+board_rev = "auto"
+print_size = "11.5x15.333"
+
+# mm from the canvas edges to the board's printed border.
+anchor_x_mm = 0.0
+anchor_y_mm = 0.0
+# mm the sheet sits above the canvas (paper, tape, card).
+thickness_mm = 0.0
+
+cam = 0
+ref = "ref/nadya-metro/12/bw"
+
+# Files, relative to the artprojector directory. These are the
+# same .npz files the shell scripts read and write.
+field_file = "field-16x20.npz"
+projfield_file = "projfield-16x20.npz"
+overlay_adjust_file = "field_adjust-16x20.npz"
+proj_adjust_file = "projfield_adjust-16x20.npz"
+template_file = "check-16x20.png"
+
+[[outputs]]
+role = "projector"
+screen = "HDMI-A-2"
+width = 800
+height = 480
+
+[[outputs]]
+role = "easel"
+screen = "HDMI-A-2"
+width = 800
+height = 480
+
+[provenance]
+canvas_w_in = "typed"
+canvas_h_in = "typed"
+board = "typed"
+print_size = "measured"
+anchor_x_mm = "assumed"
+anchor_y_mm = "assumed"
+thickness_mm = "assumed"

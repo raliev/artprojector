@@ -19,3 +19,11 @@ ref/
 
 # IDE
 .idea/
+
+# studio: a canvas definition is kept, the measurements beside it are not -
+# the same rule as *.npz above. These files describe artifacts this repo
+# does not carry, and .last is where you were, not what you measured.
+canvases/.last
+canvases/*.state.json
+canvases/*.alignments.json
+canvases/*.checks.jsonl

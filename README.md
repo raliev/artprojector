@@ -17,6 +17,10 @@ instrument - and [`project.py`](#projecting-a-reference---projectpy) throws a
 reference onto the canvas, pre-distorted so that it lands square on it whatever
 angle the projector sits at.
 
+There is also a GUI over all of it - [`studio.py`](#the-gui---studiopy) - which
+owns the canvases, the calibration steps, the projector and a monitor beside
+the easel. It does not replace any of the commands below; it runs them.
+
 There are two printed targets, chosen with `--target`:
 
 | | `--target squares` (default) | `--target grid` |
@@ -93,6 +97,54 @@ sees ids from beyond the configured board - that is not an error.
 `gridtarget.py --check` verifies the claim rather than asserting it: every cell
 of every board must carry the same id, at the same distance from the bottom-right
 corner, in every board that covers it.
+
+### The other direction: a SMALLER sheet on a bigger canvas
+
+The same anchoring works the other way round, and it is what lets one printed
+sheet serve a canvas it does not cover. A 12x16 print laid flush into the
+bottom-right corner of a 16x20 canvas is still read correctly - its ids are the
+ids of the 16x20 board's bottom-right 12x16 cells - so:
+
+```
+python fieldcalib.py calibrate --board 12x16 --print-size 11.5x15.333 \
+    --canvas-w-in 16 --canvas-h-in 20
+```
+
+`--board` is **the sheet on the wall**, `--canvas-*-in` is **the canvas**, and
+`--print-size` is the sheet measured across its outer border lines. Naming the
+canvas as the board instead (`--board 16x20 --print-size 11.5x15.333`) is the
+mistake to avoid: that says "a 16x20 sheet printed at 72%", which gives the
+wrong cell count, 18 mm cells, and a model that is wrong everywhere while every
+residual still reads green.
+
+What is given up is coverage, not correctness. Only the rectangle the sheet
+occupies is measured; past `--extrap` mm beyond the outermost marker the
+per-region correction is frozen and the bare strip along the left and the top is
+carried by the plain homography. For a 12x16 sheet on a 16x20 canvas that is 45%
+of the canvas, and the runs say so. The residuals cannot: they are all computed
+on markers, and every marker is inside the measured rectangle.
+
+The `canvas-16x20-*.sh` scripts are this workflow end to end. All of them source
+`canvas-16x20.conf`, which has the sheet in two commented alternatives - the
+printed 12x16 and the full-size 16x20 - so switching to the bigger sheet once it
+is printed is two lines there and nothing else. They write `field-16x20.npz` and
+`projfield-16x20.npz`, so the 12x16 setup keeps its own files untouched.
+
+### Two fields, and they are not interchangeable
+
+`field*.npz` is canvas mm → **camera** px; `projfield*.npz` is canvas mm →
+**projector** px. They are written by the same `Field.save`, so they have the
+same keys, the same shapes and the same board geometry, and handing one tool the
+other's file used to raise nothing at all - it just drew nonsense. Both loaders
+now refuse, on the one key only a projector field has (`proj_w`):
+
+| what you want | tool | field |
+|---|---|---|
+| see it over the live camera | `fieldcalib.py overlay` | `--field field-*.npz` |
+| throw it on the wall | `fieldproj.py project` | `--field-proj projfield-*.npz` |
+
+`canvas-16x20-overlay.sh` and `canvas-16x20-project.sh` are those two, already
+wired up; both take an image as their first argument and pass the rest through.
 
 ### Already printed a board? Keep it (`--board-rev`)
 
@@ -915,6 +967,202 @@ Two windows open, as in `projcalib.py`: the picture goes fullscreen on
 (`--ctl-display`) - a HUD painted onto the canvas would be a HUD painted onto
 the painting.
 
+## The GUI - studio.py
+
+```
+pip install pyside6
+python studio.py
+```
+
+One window for the whole easel. It is not a rewrite: the calibration steps run
+the command-line tools unchanged, in their own windows, with their own hotkeys
+and their own HUD numbers, and the exact command line is shown beside the
+output so it can be pasted into a terminal. The `.npz` files are the same
+files, written by the same code, in the same place - **the `canvas-*.sh`
+scripts keep working against them, and that is the point**: the day they stop
+working is the day the GUI becomes unfalsifiable.
+
+The full design, including what was deliberately left out and why, is in
+[`STUDIO-DESIGN.md`](STUDIO-DESIGN.md).
+
+### Four rooms, not a wizard
+
+**Canvases** - a card per canvas with the dependency graph that currently
+lives in shell-script comments: the facts → the template, the facts → the
+camera view → the projection. Each node says when it was measured and whether
+it still agrees with the canvas in front of you.
+
+That agreement is checked by *comparing what the file records against what the
+canvas claims* - board, print scale, mounting offset, canvas size - and not by
+comparing modification times. A rule like "the profile is newer than the npz"
+fires every time anything is saved, so within a week it is amber permanently
+and gets trained away. When the GUI itself produced a file it also records the
+facts it was produced under (`canvases/<name>.state.json`), which makes
+"outdated" exact rather than a guess; a file made by the shell scripts has no
+such record and says so instead of pretending either way.
+
+**Set up** - `canvas-16x20.conf` as a form, and it stays a witness statement.
+`--print-size` has **no default**, because a uniform print scale is absorbed
+exactly by the homography and no residual anywhere downstream can ever notice
+it - a GUI that helpfully pre-fills the nominal board size would ship the one
+value that is silently wrong in the normal case. Instead it renders the
+consequence in units you can falsify with a ruler: *your cells measure 24.34 mm
+against a nominal 25.40, -4.2 %*. The mounting offset and the sheet thickness
+are displayed permanently as `assumed, never measured` for the same reason.
+
+**Check** - the four physical checks (ruler on the projected 50 mm grid, lit
+rectangle on the canvas edge, drawn template on the printed ink, the bare strip
+measured), each logged with a date. Nothing else in the application is allowed
+to use the word *checked*: a converged fit and a small residual are
+self-consistency, and self-consistency is exactly what stays intact in every
+failure this tool is about.
+
+Beside them is the **live camera**, with the drawn model composited into it -
+the calibration, visible, rather than described. Contours / image / multiply /
+overlay, corrected or raw, exactly as `fieldcalib.py overlay` does them,
+because it is the same code: `core/compose.py` is that compositor lifted out
+of its `while True:` loop and given a `render(frame)` method. If the overlay in
+the window and the overlay in the terminal ever disagree, that is one caller
+being wrong, not two pipelines.
+
+It runs with **every hand nudge forced to zero**, as `canvas-16x20-check.sh`
+does and for the same reason - and it says so in a banner, naming the nudge
+that is on disk and being ignored. A nudge that exists is never invisible,
+only inactive. The command line that does the same thing sits under the view,
+copy-pasteable.
+
+**Overlay** - `canvas-16x20-overlay.sh nadya-metro.jpg`, with its hands free,
+and the main way to work when there is no projector: the live camera with the
+reference laid into it, on this screen or on a monitor beside the easel, and
+you draw by eye. The saved nudge is kept (unlike the check, which forces it to
+zero), the arrows step through a folder of `make_refs.py` output, and the four
+render modes mean what they meant. Two things the script cannot do:
+
+- **zoom and pan** - wheel or right-drag zooms at the cursor, left-drag pans,
+  SPACE resets. Folded into the warp rather than applied to the finished
+  picture, so magnifying a fragment resolves more of the sensor instead of
+  enlarging the pixels already drawn.
+- **saved alignments** - because one placement is not enough. A photograph is
+  not a projective image of a painting: the dress lines up exactly and the
+  face is two millimetres out, both look right, and which one you want depends
+  on what you are painting for the next twenty minutes. Give each a name and
+  it gets a key: `F1`..`F8` recall it instantly, with the viewport it was
+  found at. The readout says which one you are currently sitting on.
+
+  They are stored in `canvases/<name>.alignments.json` as a list of
+  `dx dy sx sy theta` with a name and the reference they were found on.
+  **They move the picture, not the model** - a saved alignment is a statement
+  about a photograph, not a correction to the geometry, and if the *canvas* is
+  in the wrong place no number in that file helps. `p` still writes the
+  current placement to `overlay_adjust.npz`, with the same five keys, so the
+  shell scripts keep seeing exactly what they always saw.
+
+**Project** - turn the projection on and go and paint. Keyboard only; there is
+no pedal and no phone remote, because a second USB keyboard on the taboret is
+already a keyboard. The keys are the ones `fieldproj.py project` already uses:
+
+| key | |
+|---|---|
+| `SPACE` | flash the projection for 2 s, then put it back as it was |
+| `P` / `E` | projection on-off / easel monitor on-off |
+| `K` | blackout |
+| `R` / `G` | white rectangle / 50 mm grid - the two physical checks |
+| `←` `→` | previous / next reference |
+| `I` · `9` `0` | invert · dimmer / brighter |
+| `A D W S` · `Z X` · `[ ] - =` · `, .` | move 2 mm · scale · one axis · rotate |
+| `U` · `ENTER` | undo the nudge · save the placement |
+| `F` · `B` | stretch-to-canvas / keep aspect · outline the canvas edge |
+
+In **Overlay** the keys are `fieldcalib.py overlay`'s: `a d w s` move 2 mm,
+`z x` scale, `[ ] - =` one axis, `, .` rotate, `i` back to the measurement,
+`p` save, `m` render mode, `r` corrected / raw, `Shift+I` invert, `9 0`
+strength, `←` `→` step the reference set, `SPACE` reset the zoom, `E` to the
+easel monitor, and `F1`..`F8` for the saved alignments.
+
+### Zero, one or two extra screens
+
+A screen is never "the projector" - it is whatever a canvas has assigned it to,
+and the assignment is per canvas, by **name** rather than by position (a
+mirrored pair reports the same position, which is why `--display` cannot tell
+them apart). Three roles:
+
+| role | the map | needs calibration |
+|---|---|---|
+| projector | canvas mm → projector px | yes, `projfield.npz` |
+| easel monitor | a picture at eye height beside the easel | **no** |
+| control | the application itself | no |
+
+The easel monitor needs no measurement at all - nothing is being made to land
+on a physical canvas - so it works with no projector in the room, which is a
+whole way of working rather than a degraded one. With a single screen the app
+says there is no easel monitor rather than taking over the screen it is
+running on.
+
+It can show either **the reference** (which needs nothing but the picture) or
+**your canvas with the reference laid onto it** - the live camera, corrected
+so the canvas looks square, with the reference composited in multiply so the
+paint already on it shows through. That second one is the no-projector way of
+working: the screen stands at eye height beside the easel and you draw by eye.
+
+**One camera, and it is handed over rather than fought over.** A USB camera
+belongs to one process at a time, and every calibration step is another
+process opening `--cam 0`. So "Stop the camera" closes the device rather than
+merely stopping the preview, two panels looking at once share it by count, and
+running any step releases it first and says so in the status bar. Without
+that, the child reports *"camera #0 delivers no usable frames at 2592x1944"* -
+a message that blames the index, the resolution and the hardware, and never
+mentions the preview still running two rooms away.
+
+The camera is opened **once, by the application, and kept**. That is the
+single biggest thing a GUI buys here: the warning in this README that the
+camera must not move between `calibrate` and `overlay` exists because those
+are two processes and the second one reopens the device. One process, one
+handle, and the warning is about the tripod again rather than about the
+software. The two camera views - the check panel and the easel monitor - share
+the dense maps, which are cached on the field, so the second one costs
+nothing.
+
+### What it tells you that the command line did not
+
+- **the measured region as a shape.** Every room carries a small picture of
+  the canvas with the printed sheet inside it and everything outside the
+  markers' hull hatched. For a 12x16 sheet on a 16x20 canvas that is 65 % of
+  the canvas hatched, which is a fact about the setup that no residual can
+  report, because every residual is computed on markers and every marker is
+  inside the hull.
+- **reach, which is not coverage.** Coverage is how much of the canvas was
+  *measured*; reach is how much of it can be *lit at all*. The fit is
+  perfectly correct about projector pixels that fall off the end of the frame,
+  so a projector aimed short leaves a strip of canvas that simply never gets
+  light and nothing notices. On the 16x20 here it reads *the projector reaches
+  only 75 % of the canvas*.
+- **the finest line the projector can actually draw**, in millimetres, rather
+  than px/mm.
+- **whether the surface is the size the fit was measured on.** A desktop at
+  125 % makes a 1920x1080 projector report 1536x864, the projection is
+  resampled down and back up, and every residual still reads green while the
+  geometry is out by 1.25x. The window geometry is read back and compared.
+
+### Files it adds
+
+- `canvases/<name>.toml` - the canvas, with a `[provenance]` block recording
+  which values were typed, measured or merely assumed. `Export as canvas-*.conf`
+  writes the equivalent shell config, verbatim.
+- `canvases/<name>.checks.jsonl` - the log of physical checks.
+- `canvases/<name>.state.json` - which facts each artifact was produced under.
+- `canvases/<name>.alignments.json` - the saved placements of the reference,
+  one per part of the picture.
+- `core/` - the headless half: `profile` (the canvas, and the one place that
+  writes `artprojector`'s geometry globals), `fieldio` (loading the `.npz`
+  files *without* the global side effects the CLI loaders have), `staleness`
+  (the dependency graph), `display` (screens by name, Qt first), `camera` (the
+  capture thread, latest-frame mailbox), `compose` (the overlay compositor,
+  out of its loop), `commands` (the command lines).
+
+Importing an existing `canvas-*.conf` is offered on first run, and is the right
+way in: it carries the measured print size, which is the one thing that cannot
+be guessed.
+
 ## Posterized reference variations - make_refs.py
 
 Builds per-tone black-and-white stencils and contour drawings from an image, for
@@ -966,6 +1214,16 @@ mounting error goes if it is not.
 
 ## Files
 
+- `studio.py` - the GUI: canvases, the dependency graph, the four calibration
+  steps (which run the tools below unchanged), the projector and the easel
+  monitor. `STUDIO-DESIGN.md` is its design document.
+- `core/` - the headless half, shared by the GUI and usable from the CLIs:
+  `profile.py` (a canvas and its provenance), `fieldio.py` (reading the fields
+  without the global side effects), `staleness.py` (what depends on what),
+  `display.py` (screens, by name), `camera.py` (one camera, opened once),
+  `compose.py` (the live overlay compositor), `alignments.py` (saved
+  placements), `commands.py` (the command lines).
+- `canvases/*.toml` - one canvas each, plus its check log and fact stamps.
 - `artprojector.py` - the main tool (calibrate / run / overlay / gen-template / list).
 - `projcalib.py` - projector calibration: fills the projector with an ArUco
   lattice, reads it through the calibrated camera and writes `projector.npz`
@@ -979,6 +1237,12 @@ mounting error goes if it is not.
   through the detector to prove the board is fully covered.
 - `templates/` - the generated grids, plus a `README.md` on printing and gluing
   them. Regenerate with `python gridtarget.py`.
+- `canvas-16x20.conf` + `canvas-16x20-*.sh` - the 16x20 canvas end to end
+  (`gentemplate` → `calibrate` → `check` → `proj-calibrate` → `project`, plus
+  `overlay` for the camera-side view of an arbitrary image). The
+  conf names the sheet on the wall and the canvas separately, which is what lets
+  the printed 12x16 sheet calibrate a 16x20 canvas; see "a SMALLER sheet on a
+  bigger canvas" above.
 - `capture.py` - grab one frame to a file (for debugging).
 - `make_refs.py` - posterized reference variations.
 - `synthtest.py` - accuracy check on synthetic frames with a known homography;
