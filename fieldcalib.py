@@ -864,7 +864,12 @@ def calibrate(cap, args):
                                              ap.GRID_ANCHOR_Y_MM]),
                        print_scale=np.array(ap.grid_print_scale()),
                        frames=acc.frames, cells=np.array(
-                           [[c, r] for (c, r, _) in acc.mean(min_frames)]))
+                           [[c, r] for (c, r, _) in acc.mean(min_frames)]),
+                       # written only here, and only after a fit: this file
+                       # has no "re-save what was loaded" path, so the date
+                       # is always the date of the measurement. The projector
+                       # field compares itself against it.
+                       when=time.strftime("%Y-%m-%d %H:%M:%S"))
             print(f"[field] saved to {args.out} ({len(field.pts_mm) // 4} "
                   f"markers, {acc.frames} frames, {w}x{h})")
             break

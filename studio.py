@@ -908,6 +908,13 @@ class SetupRoom(QtWidgets.QWidget):
     # -- the steps ---------------------------------------------------------
     def _run_step(self, key, fn, c, note):
         self._pending = key if key in ("template", "field", "projfield") else None
+        # What the artifact looked like before the tool ran. A tool that
+        # exits 0 has not necessarily written anything: `fieldproj calibrate`
+        # exits 0 when you look at the old fit and quit, and stamping that as
+        # a measurement is how a fit from yesterday comes to be recorded as
+        # taken under today's facts.
+        self._pending_mtime = (
+            self._artifact_mtime(c, self._pending) if self._pending else 0.0)
         # Steps that open `--cam` need the device; the two that do not are
         # harmless to release for anyway, and releasing unconditionally means
         # there is no list to keep in step with commands.py.
@@ -916,13 +923,30 @@ class SetupRoom(QtWidgets.QWidget):
             st.release_camera(note.split(".")[0][:40] if note else "a command")
         self.cond.run(fn(c), note)
 
+    @staticmethod
+    def _artifact_mtime(c, key):
+        try:
+            return c.path(key).stat().st_mtime
+        except (OSError, AttributeError, TypeError):
+            return 0.0
+
     def _step_finished(self, code):
-        # Stamp only on success, and only for the artifact the step produces.
-        # A stamp says "these are the facts this file was measured under" and
-        # it is the thing that makes the staleness graph exact instead of a
-        # guess from timestamps.
-        if code == 0 and getattr(self, "_pending", None) and self.canvas:
-            staleness.stamp(self.canvas, self._pending)
+        # Stamp only on success, only for the artifact the step produces, and
+        # only if that artifact was actually rewritten. A stamp says "these
+        # are the facts this file was measured under"; stamping a file the
+        # step left untouched turns the staleness graph from exact into
+        # confidently wrong, which is worse than the timestamp guess it
+        # replaced.
+        pending = getattr(self, "_pending", None)
+        if code == 0 and pending and self.canvas:
+            if self._artifact_mtime(self.canvas, pending) > \
+                    getattr(self, "_pending_mtime", 0.0):
+                staleness.stamp(self.canvas, pending)
+            else:
+                self.cond.append(
+                    f"[studio] {pending}: the step wrote nothing, so nothing "
+                    f"was stamped - the file still dates from its last "
+                    f"actual measurement.")
         done, self._pending = self._pending, None
         self.reload()
         # A finished step usually wrote a new field. The live views are

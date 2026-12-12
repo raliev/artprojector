@@ -70,6 +70,7 @@ project.py keep working exactly as before and the two can be compared.
 """
 
 import argparse
+import os
 import time
 
 import numpy as np
@@ -410,7 +411,17 @@ def canvas_test_image(pmap, spec, step_mm=50.0):
 # ==========================================================================
 #  PERSISTENCE
 # ==========================================================================
-def save_projfield(path, pmap, info, spec, display, camfield_file):
+def save_projfield(path, pmap, info, spec, display, camfield_file, when=None):
+    """Write the fit. `when` is WHEN IT WAS MEASURED, not when it was written.
+
+    The two are the same for a fresh measurement and must not be for a
+    re-save: pressing ENTER without pressing 'c' re-writes the fit the file
+    was loaded with, and if that stamped itself with the current time the
+    file would claim to have been measured through a camera field that did
+    not exist when it was made. Everything downstream - the staleness graph
+    above all - then reads a measurement as current when it is not, and the
+    projection lands a hundred millimetres out with every residual green.
+    `saved` records the write, which is what a file listing shows anyway."""
     pmap.field.save(
         path, adjust=np.array(pmap.adj),
         corner_adjust=pmap.corners,
@@ -429,7 +440,23 @@ def save_projfield(path, pmap, info, spec, display, camfield_file):
         holdout_mm=info["holdout_mm"], n_markers=info["n"],
         span=np.array([info["span_x"], info["span_y"]]),
         camera_field=str(camfield_file), display=str(display),
-        when=time.strftime("%Y-%m-%d %H:%M:%S"))
+        when=str(when) if when else time.strftime("%Y-%m-%d %H:%M:%S"),
+        saved=time.strftime("%Y-%m-%d %H:%M:%S"))
+
+
+WHEN_FMT = "%Y-%m-%d %H:%M:%S"
+
+
+def when_ts(when):
+    """A saved `when` string as a unix time, or None if it cannot be read.
+
+    Old files have no `when` at all and files written by hand may have
+    anything in it; the caller falls back to the file's mtime, which is the
+    honest answer rather than a guess."""
+    try:
+        return time.mktime(time.strptime(str(when).strip(), WHEN_FMT))
+    except (ValueError, TypeError):
+        return None
 
 
 def load_projfield(path=PROJFIELD_FILE, lam=None):
@@ -481,6 +508,10 @@ def spec_from_meta(meta):
 # ==========================================================================
 def calibrate(cap, args, camfield, spec, mons, pw, ph, pname, proj_i, cam_i):
     pmap, info = None, None
+    # What the fit on disk was measured as, kept so that a re-save cannot
+    # quietly re-attribute it to now and to this camera field. Set only while
+    # nothing has been measured in this session.
+    loaded_when, loaded_camfield = None, None
     verify_img = cv2.imread(args.verify_image) if args.verify_image else None
     if args.verify_image and verify_img is None:
         print(f"[pfield] could not read --verify-image {args.verify_image}")
@@ -496,10 +527,30 @@ def calibrate(cap, args, camfield, spec, mons, pw, ph, pname, proj_i, cam_i):
                 "dropped_out": 0, "dropped_bad": 0,
                 "span_x": float(meta["span"][0]) if "span" in meta else np.nan,
                 "span_y": float(meta["span"][1]) if "span" in meta else np.nan}
+        loaded_when = str(meta.get("when", "")) or None
+        loaded_camfield = str(meta.get("camera_field", "")) or args.field
         print(f"[pfield] {args.out} loaded: a fit from {str(meta.get('when',''))} "
               f"({info['rms_mm']:.2f} mm rms over {info['n']} markers). "
               f"'r'/'g'/'v' project through it straight away; 'c' only if the "
               f"projector or the canvas has moved.")
+        # The projector field was measured THROUGH the camera field. If that
+        # file has been written since, this fit is describing a camera that
+        # no longer exists, and nothing else in the run will say so: the fit's
+        # own residuals are computed against its own markers and stay green.
+        ts = when_ts(loaded_when)
+        try:
+            cam_mtime = os.path.getmtime(args.field)
+        except OSError:
+            cam_mtime = None
+        if ts and cam_mtime and cam_mtime > ts + 1:
+            print(f"[pfield] !! {args.field} was re-measured "
+                  f"{time.strftime(WHEN_FMT, time.localtime(cam_mtime))}, "
+                  f"AFTER this fit was measured ({loaded_when}). The fit was "
+                  f"made through the old camera field, so it is stale no "
+                  f"matter how good its residuals look. Press 'c'.")
+        if loaded_camfield != args.field:
+            print(f"[pfield] !! it was measured through {loaded_camfield} and "
+                  f"this run was given --field {args.field}.")
         if (int(meta["proj_w"]), int(meta["proj_h"])) != (pw, ph):
             print(f"[pfield] !! it was made on a {int(meta['proj_w'])}x"
                   f"{int(meta['proj_h'])} projector frame and this one is "
@@ -627,6 +678,7 @@ def calibrate(cap, args, camfield, spec, mons, pw, ph, pname, proj_i, cam_i):
                     print(f"[pfield] the hand adjustment carried over onto the "
                           f"new fit: {pc.adjust_text(fit_dict(new, newinfo, spec))}")
                 pmap, info = new, newinfo
+                loaded_when, loaded_camfield = None, None   # measured HERE now
                 for ln in field_report(info):
                     print(ln)
                 for ln in pc.geometry_report(fit_dict(pmap, info, spec), spec):
@@ -637,14 +689,21 @@ def calibrate(cap, args, camfield, spec, mons, pw, ph, pname, proj_i, cam_i):
             if pmap is None or info is None:
                 print("[pfield] nothing to save - press 'c' to measure.")
             else:
-                if not info.get("npts"):
+                fresh = bool(info.get("npts"))
+                if not fresh:
                     print(f"[pfield] nothing was measured in this session; "
                           f"re-saving the fit {args.out} was loaded with, plus "
-                          f"whatever the adjustment is now.")
-                save_projfield(args.out, pmap, info, spec, pname, args.field)
+                          f"whatever the adjustment is now. It keeps its "
+                          f"original measurement date ({loaded_when}) - this "
+                          f"write does not make it current.")
+                save_projfield(args.out, pmap, info, spec, pname,
+                               args.field if fresh else loaded_camfield,
+                               when=None if fresh else loaded_when)
                 print(f"[pfield] saved to {args.out}: canvas mm -> projector "
                       f"px, holdout {info['holdout_mm']:.3f} mm over "
-                      f"{info['n']} markers.")
+                      f"{info['n']} markers"
+                      + ("." if fresh else ", measured "
+                         f"{loaded_when} through {loaded_camfield}."))
         elif key in (ord('p'), ord('g'), ord('r'), ord('v'), ord('k')):
             want = {"p": "pattern", "g": "grid", "r": "rect",
                     "v": "image", "k": "black"}[chr(key)]
